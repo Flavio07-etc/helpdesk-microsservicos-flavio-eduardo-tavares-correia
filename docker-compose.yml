@@ -1,0 +1,133 @@
+# HelpDesk TI em microsservicos: `docker compose up --build` sobe tudo, sem ajustes manuais.
+# O arquivo .env é opcional (veja .env.example): serve para você escolher o seu próprio segredo.
+
+x-seguranca: &seguranca
+  read_only: true             # sistema de arquivos do contêiner somente leitura
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-saude: &saude
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 10s
+
+services:
+  # ---- roda uma vez e termina: garante que existe um segredo JWT, igual para os três serviços ----
+  # Se o .env tiver JWT_SEGREDO, usa esse valor. Se não tiver, gera um segredo aleatório na primeira
+  # vez e o guarda num volume. O segredo nunca fica no código nem no repositório.
+  segredo:
+    image: python:3.12-slim
+    network_mode: none
+    environment:
+      JWT_SEGREDO: ${JWT_SEGREDO:-}
+    volumes:
+      - segredo:/segredo
+    command:
+      - python
+      - -c
+      - |
+        import os, secrets, sys
+        destino = "/segredo/jwt_segredo"
+        segredo = os.environ.get("JWT_SEGREDO", "")
+        if segredo and len(segredo) < 32:
+            sys.exit("JWT_SEGREDO no .env precisa ter pelo menos 32 caracteres.")
+        if not segredo:
+            if os.path.exists(destino):
+                sys.exit(0)  # mantém o segredo gerado antes
+            segredo = secrets.token_urlsafe(48)
+        with open(destino, "w") as arquivo:
+            arquivo.write(segredo)
+        os.chmod(destino, 0o644)
+        print("segredo pronto")
+
+  # ---- único serviço exposto: o gateway (porta 8000) ----
+  gateway:
+    <<: *seguranca
+    build: ./gateway
+    ports:
+      - "127.0.0.1:8000:8000"   # só acessível pelo próprio computador
+    networks:
+      - publica
+      - interna
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/saude', timeout=4)"]
+
+  # ---- serviços internos: sem portas publicadas, só o gateway e os outros serviços os alcançam ----
+  usuarios:
+    <<: *seguranca
+    build: ./usuarios
+    environment:
+      JWT_SEGREDO_ARQUIVO: /segredo/jwt_segredo
+      TOKEN_MINUTOS: ${TOKEN_MINUTOS:-60}
+      DADOS_EXEMPLO: ${DADOS_EXEMPLO:-1}
+      SENHA_EXEMPLO: ${SENHA_EXEMPLO:-Helpdesk2026}
+      DOCS: "0"
+    volumes:
+      - usuarios_dados:/dados   # banco do serviço de Usuários
+      - segredo:/segredo:ro
+    depends_on:
+      segredo:
+        condition: service_completed_successfully
+    networks:
+      - interna
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/saude', timeout=4)"]
+
+  inventario:
+    <<: *seguranca
+    build: ./inventario
+    environment:
+      JWT_SEGREDO_ARQUIVO: /segredo/jwt_segredo
+      DADOS_EXEMPLO: ${DADOS_EXEMPLO:-1}
+      DOCS: "0"
+    volumes:
+      - inventario_dados:/dados   # banco do serviço de Inventário
+      - segredo:/segredo:ro
+    depends_on:
+      segredo:
+        condition: service_completed_successfully
+    networks:
+      - interna
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/saude', timeout=4)"]
+
+  chamados:
+    <<: *seguranca
+    build: ./chamados
+    environment:
+      JWT_SEGREDO_ARQUIVO: /segredo/jwt_segredo
+      DADOS_EXEMPLO: ${DADOS_EXEMPLO:-1}
+      USUARIOS_URL: http://usuarios:8000
+      INVENTARIO_URL: http://inventario:8000
+      TIMEOUT_SEGUNDOS: ${TIMEOUT_SEGUNDOS:-3}
+      DOCS: "0"
+    volumes:
+      - chamados_dados:/dados   # banco do serviço de Chamados (inclui as notificações)
+      - segredo:/segredo:ro
+    depends_on:
+      segredo:
+        condition: service_completed_successfully
+    networks:
+      - interna
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/saude', timeout=4)"]
+
+networks:
+  publica:          # rede comum: é por ela que a porta do gateway chega ao seu computador
+  interna:          # rede dos serviços: fechada, sem acesso à internet nem ao seu computador
+    internal: true
+
+volumes:
+  segredo:
+  usuarios_dados:
+  inventario_dados:
+  chamados_dados:
