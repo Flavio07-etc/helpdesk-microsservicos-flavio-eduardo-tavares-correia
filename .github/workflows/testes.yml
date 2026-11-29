@@ -1,0 +1,38 @@
+name: Testes e segurança
+on: [push, pull_request]
+
+# O workflow só pode ler o código (privilégio mínimo)
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        servico: [gateway, usuarios, inventario, chamados]   # cada serviço é testado sozinho
+    defaults:
+      run:
+        working-directory: ${{ matrix.servico }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Testes (inclui testes de segurança)
+        run: pytest -q
+      - name: Dependências com falhas conhecidas
+        run: pip-audit -r requirements.txt
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: O docker-compose.yml é válido
+        run: docker compose config --quiet
